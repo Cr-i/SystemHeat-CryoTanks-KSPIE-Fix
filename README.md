@@ -52,8 +52,20 @@ This mod resolves all of them in a single, CKAN-safe, pure-`.cfg` patch pack wit
 - Dynamic-mass IFS tanks (`CDT2001`–`CDT2505`, `IfsWrapper*`) define `mass = 0` in their part configs. Computing `volume = mass * 0.5` yields `volume = 0`, which causes division by zero (`NaN` loop temperature) in `SystemHeat`'s `HeatLoop.SimulateIteration()`.
 - Clamps zero-mass tank loops (`volume < 0.001`) to `0.5 m³` and ultra-light probe tanks (`volume < 0.05`) to `0.05 m³`.
 
-### 6. Deterministic Cross-OS ModuleManager Execution Order
-- Uses explicit ordered `:LAST[SystemHeatCryoKSPIE_01]` through `:LAST[SystemHeatCryoKSPIE_04]` passes (which ModuleManager sorts via `SortedDictionary`), guaranteeing deterministic execution after all `:BEFORE`/`:FOR`/`:AFTER` passes (including `WarpPlugin`, `InterstellarFuelSwitch`, `zzz_CryoTanks`, and official `SystemHeatBoiloff`) on Linux, macOS, and Windows regardless of filesystem `readdir` order.
+### 6. Adds Native SystemHeat Support to All 43 KSPIE (`WarpPlugin`) Radiators (`05_KSPIE_Radiators_SystemHeat.cfg`)
+- Previously, all 43 KSPIE radiators (`FlatFNRadiator` / `StackFNRadiator` + `ModuleActiveRadiator`—graphene blankets, titanium fins, conformal/folding/microchannel/wrap-around KSPIE radiators) only cooled KSPIE's `WasteHeat` system and could **not** cool SystemHeat loops.
+- Converts each KSPIE radiator's `ModuleActiveRadiator` to `ModuleSystemHeatRadiator` and adds `ModuleSystemHeat` (`moduleID = default`, `ignoreTemperature = true`) with a balanced `0 K → 1000 K` linear curve calibrated at `2.5 kW/m²` (`0.75 kW/m²` at `300 K`) from each part's `radiatorArea`—matching Squad & Heat Control scaling while keeping `FlatFNRadiator`/`StackFNRadiator` completely intact so KSPIE `WasteHeat` still works.
+
+### 7. Deterministic Cross-OS ModuleManager Execution Order
+- Uses explicit ordered `:LAST[SystemHeatCryoKSPIE_01]` through `:LAST[SystemHeatCryoKSPIE_05]` passes (which ModuleManager sorts via `SortedDictionary`), guaranteeing deterministic execution after all `:BEFORE`/`:FOR`/`:AFTER` passes (including `WarpPlugin`, `InterstellarFuelSwitch`, `zzz_CryoTanks`, and official `SystemHeatBoiloff`) on Linux, macOS, and Windows regardless of filesystem `readdir` order.
+
+---
+
+## Companion Runtime Bugfix Plugin (Highly Recommended)
+
+For fixing upstream `SystemHeat.dll` v0.9.1 C# runtime bugs—including **`#179` (`300.0004 K / Uncooled` float32 stall)**, **`#186` (VAB `Infinity%` radiator efficiency)**, **`#176` (foldable radiators at `0 kW` when `ForceStockRadiatorLogic = false`)**, **IFS in-flight fuel switching sync**, and the **`W` → `kW` UI unit typo**—install the companion Harmony plugin:
+
+👉 **[`Cr-i/SystemHeat-Fixes`](https://github.com/Cr-i/SystemHeat-Fixes)**
 
 ---
 
@@ -82,7 +94,8 @@ This mod resolves all of them in a single, CKAN-safe, pure-`.cfg` patch pack wit
    │   ├── 01_SystemHeatCryoTanks_Base.cfg
    │   ├── 02_KSPIE_CryoTank_Temps.cfg
    │   ├── 03_IFS_Cryostat_To_SystemHeat.cfg
-   │   └── 04_SystemHeat_VolumeClamp.cfg
+   │   ├── 04_SystemHeat_VolumeClamp.cfg
+   │   └── 05_KSPIE_Radiators_SystemHeat.cfg
    └── Versioning/
        └── SystemHeatCryoKSPIE.version
    ```
@@ -92,9 +105,9 @@ This mod resolves all of them in a single, CKAN-safe, pure-`.cfg` patch pack wit
 
 ## Important Gameplay & Design Notes
 
-1. **Use SystemHeat-compatible radiators (`Squad` stock, `Heat Control`, or `Mk2 Expansion`):**
-   - KSPIE's `WarpPlugin` radiators only carry `FNRadiator` (`WasteHeat`) and **cannot cool SystemHeat loops**.
-   - `Squad` stock radiators (`radPanelSm`, `radPanelEdge`, `radPanelLg`, `foldingRadSmall`, `foldingRadMed`, `foldingRadLarge`) and all `Heat Control` radiators work natively with SystemHeat.
+1. **All radiator ecosystems now work with SystemHeat (`Squad` stock, `Heat Control`, `Mk2 Expansion`, AND `KSPIE` `WarpPlugin`):**
+   - `05_KSPIE_Radiators_SystemHeat.cfg` patches all 43 KSPIE radiators to support SystemHeat alongside KSPIE's `WasteHeat` system.
+   - Note that the 2 KSPIE radiators without `ModuleDeployableRadiator` (`KspiCloverRadiator`, `UmbrellaRadiatorGE1600`) toggle SystemHeat cooling via their standard **Activate/Shutdown Radiator** button in the Part Action Window.
 2. **Size radiators for `300 K` (not their `400 K` / `1000 K` max rating):**
    - SystemHeat radiator curves scale linearly with loop temperature:
      - Stock radiators rated at `400 K` output **75%** of max power at `300 K` (e.g., `radPanelSm`: `1.875 kW`, `radPanelEdge`: `4.69 kW`, `foldingRadSmall`: `9.38 kW`, `foldingRadMed`: `37.5 kW`).
@@ -103,8 +116,8 @@ This mod resolves all of them in a single, CKAN-safe, pure-`.cfg` patch pack wit
 3. **Keep `300 K` (`LqdHydrogen`) tanks on a separate SystemHeat loop from hotter systems:**
    - Do not share a loop between `300 K` LH2 tanks and `400 K` Methane tanks, `800 K+` nuclear reactors, or ISRU converters—SystemHeat averages/raises loop nominal temperature above `300 K`, which will boil off the LH2 tank.
 4. **Known upstream `SystemHeat` v0.9.1 quirk (`#179`: stuck at `300 K / Uncooled`):**
-   - In `SystemHeat.dll` v0.9.1, if a `300 K` loop ever rises above `300.0 K` (for example, launching on a hot Kerbin pad `> 300 K` or deploying folding radiators late), `HeatLoop`'s asymptotic cooling damping can stall in `float32` at `~300.0004 K > 300.0 K`, keeping the tank `"Uncooled"` at `1×` timewarp.
-   - **2-second in-game fix:** Either briefly warp to `50×`–`1000×` (large negative timestep snaps the loop cleanly to `300.0 K`), or click **Disable Cooling → wait 1 s → Enable Cooling** in space.
+   - **Recommended permanent fix:** Install [`Cr-i/SystemHeat-Fixes`](https://github.com/Cr-i/SystemHeat-Fixes), which fixes `#179`, `#186`, `#176`, IFS in-flight switching sync, and the `W` → `kW` UI unit typo at runtime via Harmony.
+   - **Without `SystemHeat-Fixes`:** If a `300 K` loop stalls at `~300.0004 K`, briefly warp to `50×`–`1000×` or click **Disable Cooling → wait 1 s → Enable Cooling** in space.
 5. **SystemHeat UI unit typo:** SystemHeat's `en-us.cfg` displays cryogenic tank cooling cost with a `"W"` label, though the internal value is actually **kW** (matching the VAB SystemHeat loop panel).
 6. **IFS in-flight fuel switching:** `ModuleSystemHeatCryoTank` scans tank resources on flight load (`Start()`). If you switch an IFS tank's propellant type *in flight*, reload/quickload the vessel once so the new resource's cooling load is registered.
 
@@ -120,6 +133,7 @@ python3 tools/validate_patches.py "/path/to/KSP/GameData/ModuleManager.ConfigCac
 
 Tested against a full 2,266-part modded install (SystemHeat `0.9.1`, CryoTanks `1.6.7`, KSPIE `1.29.6`, IFS `3.30.0`, Near Future Suite, Far Future Technologies, Heat Control, USI, SpaceY, ReStockPlus, Mk2/Mk3 Expansion):
 - **269 / 269** cryogenic parts unified onto `ModuleSystemHeatCryoTank` (`88` CryoTanks + `177` IFS/KSPIE `ModuleStorageCryostat` + `4` KSPIE `FNModuleCryostat`)
+- **69 / 69** radiators enabled for SystemHeat (`26` Squad/HeatControl/Mk2X + `43` KSPIE `WarpPlugin` radiators)
 - **0** leftover EC-based boiloff/cryostat modules
 - **0** missing `RESOURCE_DEFINITION`s, **0** `0 K` cryocooler temperatures, **0** `volume < 0.05` loop volumes, **0** duplicate modules/keys
 - Verified in both **Standalone** mode and **Coexistence** mode (with official CKAN `SystemHeat-CryoTanks` installed).
@@ -132,7 +146,8 @@ Bu mod, **Kerbal Space Program (1.12.x)** oyununda **CryoTanks + SystemHeat + KS
 
 - Tüm kriyojenik tankları (CryoTanks, Near Future, FFT, USI, stok Squad tankları, IFS ve KSPIE dahil **tüm** kriyo tankları) elektrik tüketimi yerine **SystemHeat radyatör döngüsüne** geçirir.
 - Resmi `SystemHeat-CryoTanks` yamasının KSPIE ile birlikte yarattığı **13 eksik yakıt `0 K` durdurulamaz buharlaşma bugını**, IFS sıfır kütleli tanklardaki **`volume = 0` (`NaN`)** hatasını, `ifsWetCrewCabin16/32`'deki **`AluminiumLOX` `NullReferenceException`** hatasını, IFS'nin stok tanklardaki **`LqdArgon` ters parametre** bugını ve ZBO olmayan küçük tankların (`nfex-fueltank-stack-tiny-1` vb.) varsayılan olarak soğutmasız kalması tuzağını düzeltir.
-- **Kurulum:** `GameData/SystemHeatCryoKSPIE` klasörünü KSP `GameData` içine kopyalayıp oyunu yeniden başlatın. Her kriyojenik gemide **`Squad` stok veya `Heat Control` radyatörleri** kullanın (KSPIE radyatörleri SystemHeat döngüsünü soğutmaz).
+- **43 KSPIE (`WarpPlugin`) radyatörünün tamamına** `ModuleSystemHeatRadiator` desteği ekleyerek KSPIE radyatörlerinin de SystemHeat döngülerini soğutabilmesini sağlar (KSPIE'nin kendi `WasteHeat` sistemi bozulmadan çalışmaya devam eder).
+- **Kurulum:** `GameData/SystemHeatCryoKSPIE` klasörünü KSP `GameData` içine kopyalayıp oyunu yeniden başlatın. `SystemHeat.dll`'in kendi C# bugları (`#179` 300K takılması, `#186` Infinity%, `#176`, IFS uçuş içi senkronizasyon, `W`→`kW`) için eşlik eden [`Cr-i/SystemHeat-Fixes`](https://github.com/Cr-i/SystemHeat-Fixes) Harmony eklentisiyle birlikte kullanmanız önerilir.
 - **Yapay Zeka Bildirimi:** Bu yama paketi, doğrulama scripti ve dokümantasyon; mod konfigürasyonları, `ModuleManager.ConfigCache` ve mod DLL'lerinin IL analizi yapılarak yapay zeka (Google Antigravity / Gemini) desteğiyle geliştirilmiştir.
 
 ---

@@ -228,16 +228,49 @@ def check_has(node, has_expr):
     return True
 
 
-def resolve_var(val_expr, node, parent):
-    if not (val_expr.startswith("#$") and val_expr.endswith("$")):
+def resolve_var(val_expr, node, parent, root_part=None):
+    if not val_expr.startswith("#"):
         return val_expr
-    path = val_expr[2:-1]
-    if path.startswith("../"):
-        return parent.get_value(path[3:])
-    return node.get_value(path)
+    # Pure variable reference #$...$ or inline string interpolation #prefix $...$
+    def lookup(path):
+        if path.startswith("/"):
+            cur = root_part
+            segs = [s for s in path.split("/") if s]
+        elif path.startswith("../"):
+            cur = parent
+            segs = [s for s in path[3:].split("/") if s]
+        else:
+            cur = node
+            segs = [s for s in path.split("/") if s]
+        for seg in segs[:-1]:
+            m = re.match(r"^([A-Za-z0-9_]+)\[([^\]]+)\]$", seg)
+            if m:
+                ntype, npat = m.group(1), m.group(2)
+                found = None
+                for ch in cur.get_nodes(ntype):
+                    if match_name_pattern(ch.get_value("name"), npat):
+                        found = ch
+                        break
+                if found is None:
+                    raise KeyError(f"Path segment not found: {seg} in {path}")
+                cur = found
+            else:
+                cur = cur.get_nodes(seg)[0]
+        val = cur.get_value(segs[-1])
+        if val is None:
+            raise KeyError(f"Key not found: {segs[-1]} in {path}")
+        return val
+
+    if val_expr.startswith("#$") and val_expr.endswith("$") and val_expr.count("$") == 2:
+        return lookup(val_expr[2:-1])
+    # Inline interpolation: strip leading '#' and replace every $...$
+    body = val_expr[1:]
+    return re.sub(r"\$([^$]+)\$", lambda m: lookup(m.group(1)), body)
 
 
-def apply_patch_body(target, patch_node, parent=None):
+def apply_patch_body(target, patch_node, parent=None, root_part=None):
+    if root_part is None:
+        root_part = target
     # Apply value operations first
     for k, v in patch_node.values:
         if k.startswith("!"):
@@ -252,7 +285,7 @@ def apply_patch_body(target, patch_node, parent=None):
             if m:
                 key, arith = m.group(1), m.group(2)
                 cur = float(target.get_value(key))
-                rhs = float(resolve_var(v, target, parent))
+                rhs = float(resolve_var(v, target, parent, root_part))
                 if arith == "*":
                     cur *= rhs
                 elif arith == "/":
@@ -264,12 +297,12 @@ def apply_patch_body(target, patch_node, parent=None):
                 target.set_value(key, f"{cur:g}")
             else:
                 key = k[1:]
-                target.set_value(key, resolve_var(v, target, parent))
+                target.set_value(key, resolve_var(v, target, parent, root_part))
         elif k.startswith("%"):
             key = k[1:]
-            target.set_value(key, resolve_var(v, target, parent))
+            target.set_value(key, resolve_var(v, target, parent, root_part))
         else:
-            target.values.append((k, resolve_var(v, target, parent)))
+            target.values.append((k, resolve_var(v, target, parent, root_part)))
 
     # Apply child node operations
     for sub in patch_node.nodes:
@@ -306,14 +339,14 @@ def apply_patch_body(target, patch_node, parent=None):
                     continue
                 if sub_has is not None and not check_has(ch, sub_has):
                     continue
-                apply_patch_body(ch, sub, parent=target)
+                apply_patch_body(ch, sub, parent=target, root_part=root_part)
                 matched_once = True
                 if not all_matches:
                     break
         else:
             # Plain node insert
             new_n = Node(hdr)
-            apply_patch_body(new_n, sub, parent=target)
+            apply_patch_body(new_n, sub, parent=target, root_part=root_part)
             target.nodes.append(new_n)
 
 
@@ -417,18 +450,45 @@ def run_simulation(label, base_parts, defined_res, patches_by_file, installed_mo
     leftover_cryostat = []
     leftover_tag = []
     sh_cryo_parts = []
+    sh_rad_parts = []
     errors = []
 
     for url, part in parts:
         pname = part.get_value("name")
-        if part.has_value("__shck_ifs_cryo"):
-            leftover_tag.append(pname)
+        for tv in ("__shck_ifs_cryo", "__shck_rad_area", "__shck_rad_kw", "__shck_rad_conv"):
+            if part.has_value(tv):
+                leftover_tag.append((pname, tv))
         for mod in part.get_nodes("MODULE"):
             mname = mod.get_value("name")
             if mname == "ModuleCryoTank":
                 leftover_mct.append(pname)
             elif mname in ("ModuleStorageCryostat", "IFSCryostat", "FNModuleCryostat"):
                 leftover_cryostat.append((pname, mname))
+
+        # Validate ModuleSystemHeatRadiator parts
+        sh_rads = [m for m in part.get_nodes("MODULE") if m.get_value("name") == "ModuleSystemHeatRadiator"]
+        if sh_rads:
+            sh_rad_parts.append((url, part))
+            if len(sh_rads) > 1:
+                errors.append(f"{pname}: duplicate ModuleSystemHeatRadiator ({len(sh_rads)})")
+            tc_nodes = sh_rads[0].get_nodes("temperatureCurve")
+            if not tc_nodes:
+                errors.append(f"{pname}: ModuleSystemHeatRadiator missing temperatureCurve")
+            else:
+                keys = [v for k, v in tc_nodes[0].values if k == "key"]
+                if len(keys) < 2:
+                    errors.append(f"{pname}: temperatureCurve has <2 keys: {keys}")
+                else:
+                    pts = [tuple(float(x) for x in kv.split()[:2]) for kv in keys]
+                    if pts[-1][0] <= 0 or pts[-1][1] <= 0:
+                        errors.append(f"{pname}: invalid top temperatureCurve point: {pts[-1]}")
+            sh_def = [m for m in part.get_nodes("MODULE") if m.get_value("name") == "ModuleSystemHeat"]
+            if not sh_def:
+                errors.append(f"{pname}: ModuleSystemHeatRadiator missing ModuleSystemHeat")
+            else:
+                rvol = float(sh_def[0].get_value("volume", "0"))
+                if rvol < 0.02:
+                    errors.append(f"{pname}: radiator ModuleSystemHeat volume < 0.02 ({rvol})")
 
         sh_cryos = [m for m in part.get_nodes("MODULE") if m.get_value("name") == "ModuleSystemHeatCryoTank"]
         if not sh_cryos:
@@ -477,6 +537,7 @@ def run_simulation(label, base_parts, defined_res, patches_by_file, installed_mo
                 errors.append(f"{pname}/{fn}: BoiloffRate <= 0 ({rate})")
 
     print(f"  Total ModuleSystemHeatCryoTank parts: {len(sh_cryo_parts)}")
+    print(f"  Total ModuleSystemHeatRadiator parts: {len(sh_rad_parts)} (26 baseline + 43 KSPIE = 69)")
     print(f"  Leftover ModuleCryoTank: {len(leftover_mct)}")
     print(f"  Leftover ModuleStorageCryostat/IFSCryostat/FNModuleCryostat: {len(leftover_cryostat)}")
     print(f"  Leftover temp tags: {len(leftover_tag)}")
