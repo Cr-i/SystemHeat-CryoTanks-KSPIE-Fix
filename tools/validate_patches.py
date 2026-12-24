@@ -449,6 +449,9 @@ def run_simulation(label, base_parts, defined_res, patches_by_file, installed_mo
     leftover_mct = []
     leftover_cryostat = []
     leftover_tag = []
+    leftover_fn_solar = []
+    preserved_kspi_receivers = []
+    clean_ec_solar_parts = []
     sh_cryo_parts = []
     sh_rad_parts = []
     errors = []
@@ -458,12 +461,34 @@ def run_simulation(label, base_parts, defined_res, patches_by_file, installed_mo
         for tv in ("__shck_ifs_cryo", "__shck_rad_area", "__shck_rad_kw", "__shck_rad_conv"):
             if part.has_value(tv):
                 leftover_tag.append((pname, tv))
+        mod_names = [mod.get_value("name") for mod in part.get_nodes("MODULE")]
         for mod in part.get_nodes("MODULE"):
             mname = mod.get_value("name")
             if mname == "ModuleCryoTank":
                 leftover_mct.append(pname)
             elif mname in ("ModuleStorageCryostat", "IFSCryostat", "FNModuleCryostat"):
                 leftover_cryostat.append((pname, mname))
+
+        # Validate KSPIE solar panel EC fix (06_KSPIE_SolarPanel_EC_Fix.cfg)
+        sp_mods = [m for m in part.get_nodes("MODULE") if m.get_value("name") == "ModuleDeployableSolarPanel"]
+        if sp_mods:
+            sp_res = sp_mods[0].get_value("resourceName", "ElectricCharge")
+            is_kspi_receiver = any(
+                rm in mod_names for rm in ("MicrowavePowerReceiverPanel", "MicrowavePowerReceiverDish", "PhotovoltaicPowerReceiverPanel")
+            )
+            has_fn_wh = "FNSolarPanelWasteHeatModule" in mod_names
+            if is_kspi_receiver or sp_res != "ElectricCharge":
+                if has_fn_wh:
+                    preserved_kspi_receivers.append(pname)
+            else:
+                if has_fn_wh:
+                    leftover_fn_solar.append(pname)
+                else:
+                    clean_ec_solar_parts.append(pname)
+                    if "SolarBeamedPowerReceiver" not in mod_names:
+                        for res in part.get_nodes("RESOURCE"):
+                            if res.get_value("name") == "Megajoules" and res.get_value("maxAmount") == "0.001":
+                                errors.append(f"{pname}: leftover dummy 0.001 Megajoules resource")
 
         # Validate ModuleSystemHeatRadiator parts
         sh_rads = [m for m in part.get_nodes("MODULE") if m.get_value("name") == "ModuleSystemHeatRadiator"]
@@ -538,10 +563,15 @@ def run_simulation(label, base_parts, defined_res, patches_by_file, installed_mo
 
     print(f"  Total ModuleSystemHeatCryoTank parts: {len(sh_cryo_parts)}")
     print(f"  Total ModuleSystemHeatRadiator parts: {len(sh_rad_parts)} (26 baseline + 43 KSPIE = 69)")
+    print(f"  Clean EC solar panels (no FNSolarPanelWasteHeatModule): {len(clean_ec_solar_parts)}")
+    print(f"  Preserved native KSPIE beamed/MJ solar receivers: {len(preserved_kspi_receivers)} {preserved_kspi_receivers}")
+    print(f"  Leftover FNSolarPanelWasteHeatModule on standard EC solar panels: {len(leftover_fn_solar)}")
     print(f"  Leftover ModuleCryoTank: {len(leftover_mct)}")
     print(f"  Leftover ModuleStorageCryostat/IFSCryostat/FNModuleCryostat: {len(leftover_cryostat)}")
     print(f"  Leftover temp tags: {len(leftover_tag)}")
     print(f"  Validation errors: {len(errors)}")
+    if leftover_fn_solar:
+        errors.append(f"Leftover FNSolarPanelWasteHeatModule on EC panels: {leftover_fn_solar[:5]}")
     if leftover_mct:
         errors.append(f"Leftover ModuleCryoTank: {leftover_mct[:5]}")
     if leftover_cryostat:

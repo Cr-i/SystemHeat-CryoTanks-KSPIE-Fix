@@ -56,8 +56,13 @@ This mod resolves all of them in a single, CKAN-safe, pure-`.cfg` patch pack wit
 - Previously, all 43 KSPIE radiators (`FlatFNRadiator` / `StackFNRadiator` + `ModuleActiveRadiator`—graphene blankets, titanium fins, conformal/folding/microchannel/wrap-around KSPIE radiators) only cooled KSPIE's `WasteHeat` system and could **not** cool SystemHeat loops.
 - Converts each KSPIE radiator's `ModuleActiveRadiator` to `ModuleSystemHeatRadiator` and adds `ModuleSystemHeat` (`moduleID = default`, `ignoreTemperature = true`) with a balanced `0 K → 1000 K` linear curve calibrated at `2.5 kW/m²` (`0.75 kW/m²` at `300 K`) from each part's `radiatorArea`—matching Squad & Heat Control scaling while keeping `FlatFNRadiator`/`StackFNRadiator` completely intact so KSPIE `WasteHeat` still works.
 
-### 7. Deterministic Cross-OS ModuleManager Execution Order
-- Uses explicit ordered `:LAST[SystemHeatCryoKSPIE_01]` through `:LAST[SystemHeatCryoKSPIE_05]` passes (which ModuleManager sorts via `SortedDictionary`), guaranteeing deterministic execution after all `:BEFORE`/`:FOR`/`:AFTER` passes (including `WarpPlugin`, `InterstellarFuelSwitch`, `zzz_CryoTanks`, and official `SystemHeatBoiloff`) on Linux, macOS, and Windows regardless of filesystem `readdir` order.
+### 7. Fixes High-Timewarp Solar Panel `ElectricCharge` Blackouts (`06_KSPIE_SolarPanel_EC_Fix.cfg`)
+- KSPIE's `WarpPlugin/Patches/SolarPanels.cfg` injects `FNSolarPanelWasteHeatModule` and a `0.001` `Megajoules` buffer into every standard `ModuleDeployableSolarPanel`.
+- At runtime, `FNSolarPanelWasteHeatModule` forcibly zeroes out stock solar `ElectricCharge` output (`_outputResource.rate = 0`), adds competing `ElectricCharge` `ResourceBuffers`, and routes all solar generation through KSPIE's `Megajoules` `ResourceManager`. Under high timewarp (`1,000×`–`100,000×`), this conflicts with `DynamicBatteryStorage` and analytic sun tracking—causing vessels in continuous full sunlight with ample panels and batteries (such as SCANsat mapping satellites) to drop to `0 EC` and shut down scanners/systems.
+- Removes `FNSolarPanelWasteHeatModule` (and its dummy `0.001 Megajoules` resource where unused) from all standard `ElectricCharge` solar panels (Squad, ReStock, Near Future Solar, etc.), restoring native stock + `DynamicBatteryStorage` power delivery while leaving all native KSPIE beamed-power/photovoltaic receivers (`MicrowavePowerReceiverPanel`, `MicrowavePowerReceiverDish`, `PhotovoltaicPowerReceiverPanel`, `Megajoules`-output receivers) and `largeSolarPanel`'s optional `SolarBeamedPowerReceiver` completely intact.
+
+### 8. Deterministic Cross-OS ModuleManager Execution Order
+- Uses explicit ordered `:LAST[SystemHeatCryoKSPIE_01]` through `:LAST[SystemHeatCryoKSPIE_06]` passes (which ModuleManager sorts via `SortedDictionary`), guaranteeing deterministic execution after all `:BEFORE`/`:FOR`/`:AFTER` passes (including `WarpPlugin`, `InterstellarFuelSwitch`, `zzz_CryoTanks`, and official `SystemHeatBoiloff`) on Linux, macOS, and Windows regardless of filesystem `readdir` order.
 
 ---
 
@@ -95,7 +100,8 @@ For fixing upstream `SystemHeat.dll` v0.9.1 C# runtime bugs—including **`#179`
    │   ├── 02_KSPIE_CryoTank_Temps.cfg
    │   ├── 03_IFS_Cryostat_To_SystemHeat.cfg
    │   ├── 04_SystemHeat_VolumeClamp.cfg
-   │   └── 05_KSPIE_Radiators_SystemHeat.cfg
+   │   ├── 05_KSPIE_Radiators_SystemHeat.cfg
+   │   └── 06_KSPIE_SolarPanel_EC_Fix.cfg
    └── Versioning/
        └── SystemHeatCryoKSPIE.version
    ```
@@ -134,6 +140,7 @@ python3 tools/validate_patches.py "/path/to/KSP/GameData/ModuleManager.ConfigCac
 Tested against a full 2,266-part modded install (SystemHeat `0.9.1`, CryoTanks `1.6.7`, KSPIE `1.29.6`, IFS `3.30.0`, Near Future Suite, Far Future Technologies, Heat Control, USI, SpaceY, ReStockPlus, Mk2/Mk3 Expansion):
 - **269 / 269** cryogenic parts unified onto `ModuleSystemHeatCryoTank` (`88` CryoTanks + `177` IFS/KSPIE `ModuleStorageCryostat` + `4` KSPIE `FNModuleCryostat`)
 - **69 / 69** radiators enabled for SystemHeat (`26` Squad/HeatControl/Mk2X + `43` KSPIE `WarpPlugin` radiators)
+- **50 / 50** standard `ElectricCharge` solar panels restored to native stock + `DynamicBatteryStorage` output (**0** leftover `FNSolarPanelWasteHeatModule` conflicts, **11** native KSPIE beamed-power/`Megajoules` solar receivers preserved untouched)
 - **0** leftover EC-based boiloff/cryostat modules
 - **0** missing `RESOURCE_DEFINITION`s, **0** `0 K` cryocooler temperatures, **0** `volume < 0.05` loop volumes, **0** duplicate modules/keys
 - Verified in both **Standalone** mode and **Coexistence** mode (with official CKAN `SystemHeat-CryoTanks` installed).
@@ -147,6 +154,7 @@ Bu mod, **Kerbal Space Program (1.12.x)** oyununda **CryoTanks + SystemHeat + KS
 - Tüm kriyojenik tankları (CryoTanks, Near Future, FFT, USI, stok Squad tankları, IFS ve KSPIE dahil **tüm** kriyo tankları) elektrik tüketimi yerine **SystemHeat radyatör döngüsüne** geçirir.
 - Resmi `SystemHeat-CryoTanks` yamasının KSPIE ile birlikte yarattığı **13 eksik yakıt `0 K` durdurulamaz buharlaşma bugını**, IFS sıfır kütleli tanklardaki **`volume = 0` (`NaN`)** hatasını, `ifsWetCrewCabin16/32`'deki **`AluminiumLOX` `NullReferenceException`** hatasını, IFS'nin stok tanklardaki **`LqdArgon` ters parametre** bugını ve ZBO olmayan küçük tankların (`nfex-fueltank-stack-tiny-1` vb.) varsayılan olarak soğutmasız kalması tuzağını düzeltir.
 - **43 KSPIE (`WarpPlugin`) radyatörünün tamamına** `ModuleSystemHeatRadiator` desteği ekleyerek KSPIE radyatörlerinin de SystemHeat döngülerini soğutabilmesini sağlar (KSPIE'nin kendi `WasteHeat` sistemi bozulmadan çalışmaya devam eder).
+- KSPIE'nin standart `ElectricCharge` güneş panellerine enjekte ettiği **`FNSolarPanelWasteHeatModule`** çakışmasını kaldırarak yüksek zaman hızlandırmasında (ör. SCANsat uydularında) güneş altında elektriğin `0`'a düşmesi sorununu kalıcı olarak giderir (KSPIE'nin yerel ışın-güç / `Megajoules` alıcı panellerine dokunmaz).
 - **Kurulum:** `GameData/SystemHeatCryoKSPIE` klasörünü KSP `GameData` içine kopyalayıp oyunu yeniden başlatın. `SystemHeat.dll`'in kendi C# bugları (`#179` 300K takılması, `#186` Infinity%, `#176`, IFS uçuş içi senkronizasyon, `W`→`kW`) için eşlik eden [`Cr-i/SystemHeat-Fixes`](https://github.com/Cr-i/SystemHeat-Fixes) Harmony eklentisiyle birlikte kullanmanız önerilir.
 - **Yapay Zeka Bildirimi:** Bu yama paketi, doğrulama scripti ve dokümantasyon; mod konfigürasyonları, `ModuleManager.ConfigCache` ve mod DLL'lerinin IL analizi yapılarak yapay zeka (Google Antigravity / Gemini) desteğiyle geliştirilmiştir.
 
